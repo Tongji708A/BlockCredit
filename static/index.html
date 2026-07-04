@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>时空区块链存证与信用管理基础设施平台</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/echarts.min.js"></script>
+</head>
+<body>
+
+<header id="topbar">
+  <div class="brand">
+    <div class="logo">Δ</div>
+    <div>
+      <div class="title">时空区块链存证与信用管理基础设施平台</div>
+      <div class="subtitle">Spatio-Temporal Blockchain Evidence &amp; Credit Management Infrastructure · 原型系统 v1.0</div>
+    </div>
+  </div>
+  <div class="topbar-right">
+    <span class="badge" id="chain-badge">● 链完整性校验中…</span>
+    <span class="meta" id="clock">链上数据截至 —</span>
+    <span class="meta dim">同济大学 · 学科交叉联合攻关项目</span>
+  </div>
+</header>
+
+<div id="layout">
+  <nav id="sidenav">
+    <a href="#/overview" data-view="overview"><span class="ico">◈</span>总览驾驶舱</a>
+    <a href="#/chain" data-view="chain"><span class="ico">▣</span>时空区块链</a>
+    <a href="#/identity" data-view="identity"><span class="ico">◎</span>身份与鉴权</a>
+    <a href="#/evidence" data-view="evidence"><span class="ico">✓</span>可信存证</a>
+    <a href="#/credit" data-view="credit"><span class="ico">★</span>动态信用评级</a>
+    <a href="#/risk" data-view="risk"><span class="ico">▲</span>风险预警</a>
+    <div class="nav-foot">
+      2024年度学科交叉联合攻关项目<br>
+      基于高维分形拓扑的时空区块链存证与信用管理基础设施构建与应用研究<br>
+      编号 2024-6-YB-03
+    </div>
+  </nav>
+
+  <main id="main">
+
+    <!-- ═════════ 总览驾驶舱 ═════════ -->
+    <section id="view-overview" class="view">
+      <div class="kpi-row" id="ov-kpis"></div>
+      <div class="two-col section-gap" style="grid-template-columns: 13fr 5fr 5fr;">
+        <div class="panel">
+          <h3>高维分形拓扑 · 信用主体网络<span class="hint">2 阶单纯形剖分 · 节点着色 = 信用等级</span></h3>
+          <div id="chart-topo" style="height:376px"></div>
+        </div>
+        <div class="stack">
+          <div class="panel"><h3>信用等级分布</h3><div id="chart-rating" style="height:158px"></div></div>
+          <div class="panel"><h3>全网平均信用分</h3><div id="chart-gauge" style="height:158px"></div></div>
+        </div>
+        <div class="panel">
+          <h3>信用榜 TOP5</h3>
+          <table class="tbl" id="ov-top"></table>
+        </div>
+      </div>
+      <div class="two-col" style="grid-template-columns: 10fr 7fr 7fr;">
+        <div class="panel"><h3>近 30 日存证与出块</h3><div id="chart-activity" style="height:196px"></div></div>
+        <div class="panel"><h3>活跃预警<span class="hint" id="ov-alert-hint"></span></h3><div id="ov-alerts" class="scroll-y" style="height:196px"></div></div>
+        <div class="panel"><h3>最新区块</h3><div class="scroll-y" style="height:196px"><table class="tbl" id="ov-blocks"></table></div></div>
+      </div>
+    </section>
+
+    <!-- ═════════ 时空区块链 ═════════ -->
+    <section id="view-chain" class="view">
+      <div class="kpi-row" style="grid-template-columns: repeat(4, 1fr) 220px;" id="chain-kpis"></div>
+      <div class="two-col" style="grid-template-columns: 11fr 9fr;">
+        <div class="panel">
+          <h3>区块账本<span class="hint">时间 × 空间双维索引 · 点击查看区块详情</span></h3>
+          <div class="scroll-y" style="height:600px">
+            <table class="tbl" id="chain-table"></table>
+          </div>
+        </div>
+        <div class="panel">
+          <h3>区块详情</h3>
+          <div id="block-detail"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═════════ 身份与鉴权 ═════════ -->
+    <section id="view-identity" class="view">
+      <div class="two-col" style="grid-template-columns: 11fr 9fr;">
+        <div class="panel">
+          <h3>分布式身份注册表（DID Registry）<span class="hint">Ed25519 公钥体系 · did:stbc 方法</span></h3>
+          <div class="scroll-y" style="height:640px">
+            <table class="tbl" id="did-table"></table>
+          </div>
+        </div>
+        <div class="panel">
+          <h3>主体 ⇄ 平台 双向鉴权演示<span class="hint">挑战—应答 · 五步协议</span></h3>
+          <div class="form-row" style="display:flex; gap:10px; align-items:flex-end;">
+            <div style="flex:1">
+              <label>选择信用主体</label>
+              <select id="auth-subject"></select>
+            </div>
+            <button class="btn primary" id="auth-run">发起双向鉴权</button>
+          </div>
+          <div id="auth-steps" style="margin-top:8px"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═════════ 可信存证 ═════════ -->
+    <section id="view-evidence" class="view">
+      <div class="two-col" style="grid-template-columns: 23fr 14fr;">
+        <div class="panel">
+          <h3>链上存证流水<span class="hint" id="ev-total"></span></h3>
+          <div class="scroll-y" style="height:640px">
+            <table class="tbl" id="ev-table"></table>
+          </div>
+        </div>
+        <div class="stack">
+          <div class="panel">
+            <h3>提交新存证 · 实时上链</h3>
+            <div class="form-row" style="display:flex; gap:8px;">
+              <div style="flex:1"><label>信用主体</label><select id="sub-subject"></select></div>
+              <div style="flex:1"><label>事件类型</label><select id="sub-type"></select></div>
+            </div>
+            <div class="form-row"><label>存证内容</label><textarea id="sub-content" rows="2">第 12 批幕墙单元按合同节点交付，验收合格</textarea></div>
+            <button class="btn primary" id="sub-run">签名并提交上链</button>
+            <div id="sub-result"></div>
+          </div>
+          <div class="panel">
+            <h3>存证验真<span class="hint">内容哈希 → Merkle 证明 → 区块头 → 链链接</span></h3>
+            <div class="form-row" style="display:flex; gap:8px;">
+              <input type="text" id="vf-id" placeholder="输入存证编号，如 EV-2025-0120">
+              <button class="btn" id="vf-run" style="white-space:nowrap">验真</button>
+            </div>
+            <div id="vf-result"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═════════ 动态信用评级 ═════════ -->
+    <section id="view-credit" class="view">
+      <div class="two-col" style="grid-template-columns: 23fr 15fr;">
+        <div class="panel">
+          <h3>信用主体总览<span class="hint">事件驱动 + 时间衰减（半衰期 60 天）· 每周快照锚定上链</span></h3>
+          <div class="scroll-y" style="height:640px">
+            <table class="tbl" id="credit-table"></table>
+          </div>
+        </div>
+        <div class="panel">
+          <h3>主体信用画像</h3>
+          <div id="credit-detail"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═════════ 风险预警 ═════════ -->
+    <section id="view-risk" class="view">
+      <div class="kpi-row" style="grid-template-columns: repeat(5, 1fr);" id="risk-kpis"></div>
+      <div class="two-col" style="grid-template-columns: 12fr 8fr;">
+        <div class="panel">
+          <h3>预警事件<span class="hint">按等级排序 · 处置状态闭环管理</span></h3>
+          <div id="risk-alerts" class="scroll-y" style="height:580px"></div>
+        </div>
+        <div class="stack">
+          <div class="panel"><h3>预警等级分布</h3><div id="chart-risk-pie" style="height:170px"></div></div>
+          <div class="panel">
+            <h3>预警规则集</h3>
+            <table class="tbl" id="risk-rules"></table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
