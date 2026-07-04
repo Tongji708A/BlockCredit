@@ -1,23 +1,57 @@
 # -*- coding: utf-8 -*-
-"""
-时空区块链账本（Spatio-Temporal Blockchain Ledger）
+"""BlockCredit blockchain facade backed by PROute Chain.
 
-在传统哈希链之上叠加空间维度：每个区块除时间戳外，携带空间域标签
-（行政/网络区域 + N-Simplex 分形递归地址），对应任务书研究内容一、三中
-"具备微观到宏观空间尺度与时间特性耦合的区块链数据结构"。
+The public surface stays compatible with the original in-process ledger:
+SpatioTemporalChain.blocks/height/add_block/verify_chain/find_evidence/
+verify_evidence and Block.to_dict/header/hash/evidences/timestamp.
 
-- 区块体：存证记录列表，以 Merkle 树聚合，支持存在性证明；
-- 区块头：高度、时间戳、空间域、Merkle 根、前块哈希、封块节点 DID；
-- 联盟链封块模式（授权节点封块），不引入工作量证明。
+Only commitment roots and neutral domain metadata are submitted to PROute
+Chain. Full evidence records and Merkle membership proofs remain local.
 """
+
+from __future__ import annotations
+
 import hashlib
 import json
+import os
+import re
+import sys
+from datetime import datetime, timezone
+from typing import Any
+
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROUTE_ROOT = os.path.abspath(os.path.join(PROJECT_ROOT, "..", "PROute-Chain"))
+SDK_ROOT = os.path.join(PROUTE_ROOT, "sdk")
+DEFAULT_CLI = os.path.join(PROUTE_ROOT, "core", "target", "release", "pchain_cli.exe")
+DEFAULT_RPC = "http://127.0.0.1:8881"
+
+_NO_PROXY = "127.0.0.1,localhost"
+os.environ["NO_PROXY"] = ",".join(
+    part for part in [os.environ.get("NO_PROXY"), _NO_PROXY] if part
+)
+os.environ["no_proxy"] = ",".join(
+    part for part in [os.environ.get("no_proxy"), _NO_PROXY] if part
+)
+
+if SDK_ROOT not in sys.path:
+    sys.path.insert(0, SDK_ROOT)
+
+from proute_chain import Client, Identity, MerkleTree as ProuteMerkleTree  # noqa: E402
+from proute_chain import data_commit_batch_meta  # noqa: E402
+from proute_chain.errors import ProuteChainError  # noqa: E402
+
+try:  # Avoid a hard import cycle when this module is used standalone.
+    from .identity import identity_for_did
+except Exception:  # noqa: BLE001
+    identity_for_did = None
 
 
 def canonical(obj) -> bytes:
-    """确定性序列化：键排序、无空白，保证哈希可复现。"""
-    return json.dumps(obj, ensure_ascii=False, sort_keys=True,
-                      separators=(",", ":")).encode("utf-8")
+    """Deterministic JSON bytes used for local evidence content hashes."""
+    return json.dumps(
+        obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
 
 
 def sha256_hex(data: bytes) -> str:
@@ -25,64 +59,63 @@ def sha256_hex(data: bytes) -> str:
 
 
 def evidence_content_hash(evidence: dict) -> str:
-    """存证内容哈希：对除 content_hash 外的全部字段求 SHA-256。"""
+    """Hash all evidence fields except content_hash."""
     body = {k: v for k, v in evidence.items() if k != "content_hash"}
     return sha256_hex(canonical(body))
 
 
 class MerkleTree:
-    """存证 Merkle 树：叶子为存证内容哈希，支持成员存在性证明。"""
+    """Compatibility wrapper over the PROute SDK SM3 Merkle tree."""
 
     def __init__(self, leaves):
-        self.leaves = list(leaves) or [sha256_hex(b"EMPTY")]
-        self.levels = [self.leaves]
-        cur = self.leaves
-        while len(cur) > 1:
-            nxt = []
-            for i in range(0, len(cur), 2):
-                left = cur[i]
-                right = cur[i + 1] if i + 1 < len(cur) else cur[i]
-                nxt.append(sha256_hex((left + right).encode("ascii")))
-            self.levels.append(nxt)
-            cur = nxt
+        self.leaves = list(leaves) or [""]
+        self._tree = ProuteMerkleTree.build([self._leaf_bytes(v) for v in self.leaves])
+
+    @staticmethod
+    def _leaf_bytes(value: Any) -> bytes:
+        if isinstance(value, bytes):
+            return value
+        return str(value).encode("utf-8")
 
     @property
     def root(self) -> str:
-        return self.levels[-1][0]
+        return self._tree.root
 
     def proof(self, index: int):
-        """返回自叶到根的兄弟哈希路径 [(sibling_hex, 'L'|'R'), ...]。"""
-        path = []
-        for level in self.levels[:-1]:
-            sibling = index ^ 1
-            if sibling >= len(level):
-                sibling = index
-            side = "R" if sibling > index or sibling == index else "L"
-            path.append((level[sibling], side))
-            index //= 2
-        return path
+        return self._tree.proof(index)
 
     @staticmethod
     def verify(leaf: str, proof, root: str) -> bool:
-        cur = leaf
-        for sibling, side in proof:
-            pair = (cur + sibling) if side == "R" else (sibling + cur)
-            cur = sha256_hex(pair.encode("ascii"))
-        return cur == root
+        return ProuteMerkleTree.verify(str(leaf).encode("utf-8"), proof, root)
 
 
 class Block:
-    def __init__(self, height, timestamp, spatial_domain, evidences,
-                 prev_hash, sealer):
-        self.height = height
-        self.timestamp = timestamp            # ISO 8601 字符串
-        self.spatial_domain = spatial_domain  # {"region":…, "simplex_addr":…}
-        self.evidences = evidences            # 存证记录列表
-        self.merkle = MerkleTree([e["content_hash"] for e in evidences])
+    def __init__(
+        self,
+        height,
+        timestamp,
+        spatial_domain,
+        evidences,
+        prev_hash,
+        sealer,
+        *,
+        node_hash=None,
+        tx_hash=None,
+        chain_timestamp=None,
+        batch_meta="",
+    ):
+        self.height = int(height)
+        self.timestamp = timestamp
+        self.spatial_domain = spatial_domain
+        self.evidences = evidences
+        self.merkle = MerkleTree([e.get("content_hash", "") for e in evidences])
         self.merkle_root = self.merkle.root
         self.prev_hash = prev_hash
-        self.sealer = sealer                  # 封块节点 DID
-        self.hash = self.compute_hash()
+        self.sealer = sealer
+        self.tx_hash = tx_hash
+        self.chain_timestamp = chain_timestamp
+        self.batch_meta = batch_meta
+        self.hash = node_hash or self.compute_hash()
 
     def header(self) -> dict:
         return {
@@ -101,6 +134,10 @@ class Block:
     def to_dict(self, with_evidences=False) -> dict:
         d = dict(self.header())
         d["hash"] = self.hash
+        if self.tx_hash:
+            d["tx_hash"] = self.tx_hash
+        if self.chain_timestamp is not None:
+            d["chain_timestamp"] = self.chain_timestamp
         if with_evidences:
             d["evidences"] = self.evidences
         return d
@@ -109,19 +146,25 @@ class Block:
 class SpatioTemporalChain:
     def __init__(self, sealer_did: str):
         self.sealer_did = sealer_did
-        genesis_domain = {"region": "创世域", "simplex_addr": "Δ0"}
+        self.client = _client()
+        self.identity = _resolve_identity(sealer_did, self.client)
+        self.blocks: list[Block] = []
+        self._ev_index: dict[str, tuple[int, int]] = {}
+
+        genesis_domain = {"region": "genesis", "simplex_addr": "sx1:0"}
         genesis_ev = [{
             "evidence_id": "EV-GENESIS",
-            "type": "genesis", "type_name": "创世区块",
-            "subject_id": "-", "subject_name": "信用管理基础设施平台",
-            "content": "时空区块链存证与信用管理基础设施 创世区块",
-            "occurred_at": "2025-03-03T09:00:00", "region": "创世域",
+            "type": "genesis",
+            "type_name": "genesis",
+            "subject_id": "-",
+            "subject_name": "BlockCredit",
+            "content": "BlockCredit local genesis evidence",
+            "occurred_at": "2025-03-03T09:00:00",
+            "region": "genesis",
             "submitter_did": sealer_did,
         }]
         genesis_ev[0]["content_hash"] = evidence_content_hash(genesis_ev[0])
-        self.blocks = [Block(0, "2025-03-03T09:00:00", genesis_domain,
-                             genesis_ev, "0" * 64, sealer_did)]
-        self._ev_index = {"EV-GENESIS": (0, 0)}
+        self._mirror_existing_node_blocks(genesis_domain, genesis_ev)
 
     @property
     def height(self) -> int:
@@ -130,11 +173,32 @@ class SpatioTemporalChain:
     def add_block(self, evidences, spatial_domain, timestamp) -> Block:
         for e in evidences:
             e.setdefault("content_hash", evidence_content_hash(e))
-        block = Block(self.height + 1, timestamp, spatial_domain,
-                      evidences, self.blocks[-1].hash, self.sealer_did)
+
+        tree = MerkleTree([e["content_hash"] for e in evidences])
+        batch_meta = _batch_meta(spatial_domain, timestamp, len(evidences))
+        result = self.client.data_commit(
+            self.identity,
+            source="local-batch",
+            merkle_root=tree.root,
+            batch_meta=batch_meta,
+        )
+        node_block = self.client.get_block(result["block_height"])
+        block = Block(
+            node_block["height"],
+            timestamp,
+            spatial_domain,
+            evidences,
+            node_block["prev_hash"],
+            self.sealer_did,
+            node_hash=node_block["hash"],
+            tx_hash=result["tx_hash"],
+            chain_timestamp=node_block.get("timestamp"),
+            batch_meta=batch_meta,
+        )
         self.blocks.append(block)
+        block_index = len(self.blocks) - 1
         for i, e in enumerate(evidences):
-            self._ev_index[e["evidence_id"]] = (block.height, i)
+            self._ev_index[e["evidence_id"]] = (block_index, i)
         return block
 
     def find_evidence(self, evidence_id: str):
@@ -145,50 +209,185 @@ class SpatioTemporalChain:
         return block, loc[1], block.evidences[loc[1]]
 
     def verify_evidence(self, evidence_id: str) -> dict:
-        """存证验真：重算内容哈希 → Merkle 存在性证明 → 区块头哈希复核。"""
         found = self.find_evidence(evidence_id)
         if found is None:
-            return {"ok": False, "reason": "存证不存在", "evidence_id": evidence_id}
+            return {"ok": False, "reason": "evidence not found", "evidence_id": evidence_id}
+
         block, idx, ev = found
         recomputed = evidence_content_hash(ev)
         hash_ok = recomputed == ev["content_hash"]
         proof = block.merkle.proof(idx)
-        merkle_ok = MerkleTree.verify(ev["content_hash"], proof,
-                                      block.merkle_root)
-        header_ok = block.compute_hash() == block.hash
-        link_ok = (block.height == 0 or
-                   block.prev_hash == self.blocks[block.height - 1].hash)
+        merkle_ok = MerkleTree.verify(ev["content_hash"], proof, block.merkle_root)
+        node = self._verify_commitment(block)
+        node_ok = node.get("ok", False)
+        link_ok = self._link_ok(block)
+
         return {
-            "ok": hash_ok and merkle_ok and header_ok and link_ok,
+            "ok": hash_ok and merkle_ok and node_ok and link_ok,
             "evidence": ev,
             "block": block.to_dict(),
             "checks": [
-                {"item": "存证内容哈希复核", "ok": hash_ok,
-                 "detail": f"SHA-256 重算 {recomputed[:16]}…"},
-                {"item": "Merkle 存在性证明", "ok": merkle_ok,
-                 "detail": f"路径深度 {len(proof)}，根 {block.merkle_root[:16]}…"},
-                {"item": "区块头哈希复核", "ok": header_ok,
-                 "detail": f"区块 #{block.height} 头哈希 {block.hash[:16]}…"},
-                {"item": "链上前向链接", "ok": link_ok,
-                 "detail": f"prev_hash 与 #{max(block.height - 1, 0)} 一致"},
+                {"item": "evidence content hash", "ok": hash_ok,
+                 "detail": "SHA-256 recomputed {}".format(recomputed[:16])},
+                {"item": "local Merkle membership", "ok": merkle_ok,
+                 "detail": "proof depth {}, root {}".format(len(proof), block.merkle_root[:16])},
+                {"item": "PROute /verify commitment", "ok": node_ok,
+                 "detail": node.get("detail", "")},
+                {"item": "PROute block link", "ok": link_ok,
+                 "detail": "prev_hash matches previous mirrored block"},
             ],
-            "merkle_proof": [{"sibling": s, "side": d} for s, d in proof],
+            "merkle_proof": [
+                {"sibling": item["hash"], "side": item["side"]} for item in proof
+            ],
         }
 
     def verify_chain(self) -> dict:
-        """全链完整性校验：逐块复算头哈希、Merkle 根与前向链接。"""
         problems = []
-        for i, b in enumerate(self.blocks):
-            if b.compute_hash() != b.hash:
-                problems.append(f"#{b.height} 头哈希不一致")
-            if MerkleTree([e["content_hash"] for e in b.evidences]).root \
-                    != b.merkle_root:
-                problems.append(f"#{b.height} Merkle 根不一致")
-            if i > 0 and b.prev_hash != self.blocks[i - 1].hash:
-                problems.append(f"#{b.height} 前向链接断裂")
+        evidence_count = 0
+        for index, block in enumerate(self.blocks):
+            evidence_count += len(block.evidences)
+            local_root = MerkleTree([e["content_hash"] for e in block.evidences]).root
+            if local_root != block.merkle_root:
+                problems.append("#{} local Merkle root mismatch".format(block.height))
+            for ev in block.evidences:
+                if evidence_content_hash(ev) != ev.get("content_hash"):
+                    problems.append("{} content hash mismatch".format(ev.get("evidence_id")))
+            if index > 0 and block.prev_hash != self.blocks[index - 1].hash:
+                problems.append("#{} node prev_hash mismatch".format(block.height))
+            if block.tx_hash:
+                node = self._verify_commitment(block)
+                if not node.get("ok", False):
+                    problems.append("#{} PROute /verify failed: {}".format(
+                        block.height, node.get("detail", "")
+                    ))
         return {
             "ok": not problems,
             "blocks_checked": len(self.blocks),
-            "evidences_checked": sum(len(b.evidences) for b in self.blocks),
+            "evidences_checked": evidence_count,
             "problems": problems,
         }
+
+    def _mirror_existing_node_blocks(self, genesis_domain, genesis_ev) -> None:
+        try:
+            status = self.client.status()
+            latest = int(status["height"])
+            node_genesis = self.client.get_block(0)
+        except ProuteChainError as exc:
+            raise RuntimeError(
+                "PROute Chain node is not reachable. Start it with scripts/start_chain.sh "
+                "or set PROUTE_RPC_URL/PROUTE_CLI_PATH."
+            ) from exc
+
+        genesis = Block(
+            0,
+            "2025-03-03T09:00:00",
+            genesis_domain,
+            genesis_ev,
+            node_genesis["prev_hash"],
+            self.sealer_did,
+            node_hash=node_genesis["hash"],
+            chain_timestamp=node_genesis.get("timestamp"),
+        )
+        self.blocks.append(genesis)
+        self._ev_index["EV-GENESIS"] = (0, 0)
+
+        for height in range(1, latest + 1):
+            node_block = self.client.get_block(height)
+            placeholder = Block(
+                node_block["height"],
+                _iso_from_ms(node_block.get("timestamp")),
+                {"region": "existing-node", "simplex_addr": "sx1:0"},
+                [],
+                node_block["prev_hash"],
+                self.sealer_did,
+                node_hash=node_block["hash"],
+                chain_timestamp=node_block.get("timestamp"),
+            )
+            self.blocks.append(placeholder)
+
+    def _verify_commitment(self, block: Block) -> dict:
+        try:
+            result = self.client.verify(block.merkle_root)
+        except ProuteChainError as exc:
+            return {"ok": False, "detail": str(exc)}
+        ok = bool(result.get("exists"))
+        if ok and result.get("height") not in (None, block.height):
+            ok = False
+        if ok and result.get("block_hash") not in (None, block.hash):
+            ok = False
+        detail = "exists={}, height={}, block_hash={}".format(
+            result.get("exists"), result.get("height"), str(result.get("block_hash", ""))[:16]
+        )
+        return {"ok": ok, "detail": detail, "raw": result}
+
+    def _link_ok(self, block: Block) -> bool:
+        try:
+            index = self.blocks.index(block)
+        except ValueError:
+            return False
+        return index == 0 or block.prev_hash == self.blocks[index - 1].hash
+
+
+def _client() -> Client:
+    return Client(
+        os.environ.get("PROUTE_RPC_URL", DEFAULT_RPC),
+        cli_path=os.environ.get("PROUTE_CLI_PATH", DEFAULT_CLI),
+    )
+
+
+def _resolve_identity(sealer_did: str, client: Client) -> Identity:
+    if identity_for_did is not None:
+        identity = identity_for_did(sealer_did)
+        if identity is not None:
+            return identity
+    return client.generate_identity()
+
+
+def _batch_meta(spatial_domain: dict, timestamp: str, evidence_count: int) -> str:
+    normalized = _normalize_spatial_domain(spatial_domain)
+    meta = data_commit_batch_meta(
+        normalized["region"],
+        normalized["simplex_addr"],
+        timestamp=_timestamp_ms(timestamp),
+        extra={
+            "original_spatial_domain": spatial_domain,
+            "evidence_count": evidence_count,
+        },
+    )
+    # Keep the CLI stdout and the HTTP payload byte-stable on Windows consoles.
+    return json.dumps(json.loads(meta), ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+
+
+def _normalize_spatial_domain(spatial_domain: dict) -> dict:
+    region = str(spatial_domain.get("region", "unknown"))
+    raw_addr = str(spatial_domain.get("simplex_addr", "sx1:0"))
+    if re.match(r"^sx[1-9][0-9]*:[0-9]+(?:\.[0-9]+)*$", raw_addr):
+        return {"region": region, "simplex_addr": raw_addr}
+
+    digits = [int(x) for x in re.findall(r"\d+", raw_addr)]
+    if len(digits) >= 2 and 1 <= digits[0] <= 9:
+        dimensions = digits[0]
+        path = digits[1:]
+    else:
+        dimensions = 2
+        path = digits or [0]
+    path = [max(0, min(dimensions, p)) for p in path]
+    return {"region": region, "simplex_addr": "sx{}:{}".format(
+        dimensions, ".".join(str(p) for p in path)
+    )}
+
+
+def _timestamp_ms(timestamp: str) -> int:
+    try:
+        dt = datetime.fromisoformat(timestamp)
+    except ValueError:
+        return int(datetime.now(tz=timezone.utc).timestamp() * 1000)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return int(dt.timestamp() * 1000)
+
+
+def _iso_from_ms(value) -> str:
+    if value is None:
+        return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+    return datetime.fromtimestamp(int(value) / 1000.0).strftime("%Y-%m-%dT%H:%M:%S")
